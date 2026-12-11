@@ -54,9 +54,9 @@ export const HELP_TEXT = [
 ].join('\n');
 
 /** Linha a mais no menu para os adms do grupo. */
-export const GROUP_ADMIN_MENU_LINE = '👑 *Adm do grupo:* `!painel` configura o bot aqui';
+export const GROUP_ADMIN_MENU_LINE = '👑 *Adm do grupo:* `!ajuda adm` para comandos do grupo';
 /** Linha a mais no menu para quem cuida do bot. */
-export const OWNER_MENU_LINE = '🛠️ *Dono:* `!dono` (painel) · `!ajuda dono` (todos os comandos)';
+export const OWNER_MENU_LINE = '🛠️ *Dono:* `!painel` · `!dono` · `!ajuda dono`';
 
 /** Parte da ajuda que só aparece para quem cuida do bot (o próprio número do bot e o `ADMIN_NUMBERS`). */
 export const ADMIN_HELP_TEXT = [
@@ -75,10 +75,9 @@ export const ADMIN_HELP_TEXT = [
   '`!privado off` / `on` → conversas privadas',
 ].join('\n');
 
-/** Comandos de texto dos adms do grupo (o !painel faz o mesmo tocando nas opções). */
+/** Comandos de texto dos adms do grupo. */
 export const GROUP_ADMIN_HELP_TEXT = [
   '👑 *PARA OS ADMS DO GRUPO*',
-  '`!painel` → painel do grupo: toque nas opções da enquete',
   '`!silenciar` / `!ativar` → calo ou volto a responder aqui',
   '`!soadm on` / `off` → só os adms usam o bot aqui',
   '`!auto on` / `off` → toda foto, GIF ou vídeo curto vira figurinha',
@@ -95,12 +94,12 @@ const HELP_TOPICS: Record<string, string> = {
     '_De link, sem dizer o fim do trecho, saem 10 s. Link do YouTube com ?t= já começa no ponto certo._',
     '',
     '`!img+som <link>` ou `!vid+som <link>` → responda a uma foto ou vídeo; o link fornece o áudio.',
-    '_Sem trecho, `!vid+som` usa 10 s e `!img+som` até 30 s. Com intervalo escolhido, ambos usam até 30 s._',
+    `_Sem trecho, \`!vid+som\` usa ${DEFAULT_SECONDS} s e \`!img+som\` até ${MAX_SOUND_SECONDS} s. Com intervalo escolhido, ambos usam até ${MAX_SOUND_SECONDS} s._`,
   ].join('\n'),
   trecho: [
     '✂️ *ESCOLHA O TRECHO*',
     '`!som 0:42` → começa em 0:42',
-    '`!som 0:42-1:05` → só esse pedaço (até 30 s com som, 10 s sem som)',
+    `\`!som 0:42-1:05\` → só esse pedaço (até ${MAX_SOUND_SECONDS} s com som, ${MAX_SECONDS} s sem som)`,
     '_Vale para vídeo enviado e para link. Formatos: 42 · 42s · 0:42 · 1:02:03._',
     '',
     '🔲 *IMAGEM INTEIRA*',
@@ -116,13 +115,13 @@ const HELP_TOPICS: Record<string, string> = {
   imgsom: [
     '🔗 *MÍDIA RESPONDIDA + ÁUDIO DO LINK*',
     'Responda a uma foto com `!img+som <link>` ou a um vídeo com `!vid+som <link>`.',
-    'Sem trecho, o vídeo usa 10 s e a foto até 30 s, desde o começo (ou do `?t=` do YouTube).',
-    'Com intervalo escolhido, ambos usam até 30 s.',
+    `Sem trecho, o vídeo usa ${DEFAULT_SECONDS} s e a foto até ${MAX_SOUND_SECONDS} s, desde o começo (ou do \`?t=\` do YouTube).`,
+    `Com intervalo escolhido, ambos usam até ${MAX_SOUND_SECONDS} s.`,
     '_Para escolher: `!img+som 0:42-0:52 <link>`._',
   ].join('\n'),
   limites: [
     '📏 *LIMITES*',
-    '⏱️ com som até 30 s · sem som até 10 s · 📦 arquivo até 16 MB',
+    `⏱️ com som até ${MAX_SOUND_SECONDS} s · sem som até ${MAX_SECONDS} s · 📦 arquivo até 16 MB`,
     '',
     '*O QUE AS REAÇÕES QUEREM DIZER*',
     '🕒 na fila · ⏳ fazendo · 🔊 com som · ✅ pronta · ❌ deu erro',

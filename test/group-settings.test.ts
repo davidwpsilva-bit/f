@@ -4,11 +4,11 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { WAMessage } from '@whiskeysockets/baileys';
-import { commandScope, GroupSettings, parseGroupState, parseOwnerInSilenced, parseInviteCode, parseTarget } from '../src/group-settings.js';
+import { commandScope, GroupSettings, matchesGroupParticipant, parseGroupState, parseOwnerInSilenced, parseInviteCode, parseTarget } from '../src/group-settings.js';
 import { FloodGuard } from '../src/limits.js';
 import {
   ADMIN_HELP_TEXT, AUTO_MAX_VIDEO_SECONDS, autoStickerMedia, GROUP_ADMIN_HELP_TEXT, HELP_TEXT, helpText, parseCommand, parseOnOff, parseUpdateAction,
-  suggestCommand,
+  phoneVariants, suggestCommand,
 } from '../src/commands.js';
 
 const A = '120363000000000001@g.us', B = '120363000000000002@g.us', C = '120363000000000003@g.us';
@@ -174,9 +174,9 @@ test('menu curto: cada um vê o que pode usar; tópicos trazem os detalhes', () 
   const admin = helpText('!menu', { owner: false, groupAdmin: true });
   const owner = helpText('!ajuda', { owner: true, groupAdmin: false });
   assert.ok(user.split('\n').length <= 12, `menu curto (${user.split('\n').length} linhas)`);
-  assert.ok(!user.includes('!painel') && !user.includes('!dono'));
+  assert.ok(!user.includes('!painel') && !user.includes('!dono') && !user.includes('!ajuda adm'));
   assert.ok(!user.includes('!img+som'), '!img+som e !vid+som ficam em !ajuda link, não no menu curto');
-  assert.ok(admin.includes('!painel') && !admin.includes('!dono'));
+  assert.ok(admin.includes('!ajuda adm') && !admin.includes('!painel') && !admin.includes('!dono'));
   assert.ok(owner.includes('!painel') && owner.includes('!dono'));
   assert.ok(helpText('!ajuda trecho', { owner: false, groupAdmin: false }).includes('0:42-1:05'));
   assert.ok(helpText('!ajuda inteiro', { owner: false, groupAdmin: false }).includes('inteiro'));
@@ -213,4 +213,19 @@ test('janela do bot: a criptografia do WhatsApp não despeja dados de sessão na
     console.info('mensagem normal');
   } finally { console.info = original; }
   assert.deepEqual(printed, [['mensagem normal']]);
+});
+
+test('matchesGroupParticipant reconhece membros por LID, JID, telefone e variante do 9º dígito BR', () => {
+  const participants = [
+    { id: '123456789@lid', phoneNumber: '5547999998888@s.whatsapp.net' },
+    { id: '554788887777@s.whatsapp.net' },
+    { id: '999888777@lid' },
+  ];
+
+  assert.equal(matchesGroupParticipant(['123456789:12@lid'], [], participants, phoneVariants), true);
+  assert.equal(matchesGroupParticipant(['554799998888@s.whatsapp.net'], [], participants, phoneVariants), true);
+  assert.equal(matchesGroupParticipant(['555111222@lid'], ['5547988887777'], participants, phoneVariants), true);
+  assert.equal(matchesGroupParticipant(['5511911112222@s.whatsapp.net', '999888777@lid'], ['5511911112222'], participants, phoneVariants), true);
+  assert.equal(matchesGroupParticipant(['5511900001111@s.whatsapp.net'], ['5511900001111'], participants, phoneVariants), false);
+  assert.equal(matchesGroupParticipant(['777666555@lid'], [], participants, phoneVariants), false);
 });

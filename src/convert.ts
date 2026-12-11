@@ -18,7 +18,7 @@ export const DEFAULT_SECONDS = 10;
  * demora (segura a fila do grupo) e mais a imagem perde qualidade para caber no tamanho. Para mudar, troque
  * só o número abaixo: o limite do áudio e os textos de ajuda acompanham.
  */
-export const MAX_SOUND_SECONDS = 30;
+export const MAX_SOUND_SECONDS = 40;
 /**
  * Tamanho máximo da IMAGEM da figurinha com som. Medido em dezembro de 2026 (Android, mesmo vídeo de 26 s):
  * até 1,01 MB abriu; de 1,07 MB para cima o som tocou, mas a imagem não apareceu (o limite deve ser 1 MiB).
@@ -103,6 +103,25 @@ const LADDER: readonly (readonly [number, number, number])[] = [
 ];
 /** A figurinha saiu com menos que isso do limite: a estimativa errou para baixo, vale tentar o degrau de cima. */
 const ROOM_TO_CLIMB = 0.75;
+/**
+ * Figurinhas curtas (até 6,5 s, como as de 5 s): mais folga de tamanho por segundo,
+ * então prioriza FPS alto (até 25 fps, 40 ms exatos por quadro no WebP) antes de derrubar a fluidez.
+ */
+const SHORT_SECONDS = 6.5;
+const SHORT_LADDER: readonly (readonly [number, number, number])[] = [
+  [25, 60, 512], [25, 45, 448], [20, 45, 448], [20, 35, 384], [15, 35, 320], [10, 25, 256], [5, 20, 192],
+  [4, 15, 160],
+];
+/**
+ * Figurinhas longas (acima de 12 s, até 40 s com som): prioriza FPS alto (começando em 25 fps)
+ * reduzindo resolução e qualidade WebP antes de derrubar a fluidez, com 4–8 fps apenas como
+ * último recurso em vídeos muito pesados para ainda caberem em MAX_SOUND_BYTES.
+ */
+const LONG_SECONDS = 12;
+const LONG_LADDER: readonly (readonly [number, number, number])[] = [
+  [25, 38, 352], [25, 28, 288], [20, 28, 288], [15, 26, 256], [12, 22, 224], [8, 18, 192], [6, 14, 160],
+  [5, 14, 160], [4, 14, 160],
+];
 
 function withMetadata(webp: Buffer, meta?: StickerMetadata): Buffer {
   return meta?.packName || meta?.publisher ? addStickerMetadata(webp, meta) : webp;
@@ -302,8 +321,12 @@ export async function createAnimatedSticker(input: Buffer, options: StickerOptio
         (error: Error) => ({ audio: undefined, silent: false, error }))
       : undefined;
 
-    // 1. Intermediário: enquadrado em 512, no máximo 15 quadros/s, só o trecho escolhido.
-    const baseFps = Math.min(15, Math.round(info.fps ?? 15)) || 15;
+    // 1. Intermediário: enquadrado em 512; curtas (≤ 6,5 s) e longas (> 12 s, até 40 s) vão até 25 fps, médias até 15 fps.
+    const ladder = seconds <= SHORT_SECONDS ? SHORT_LADDER : seconds > LONG_SECONDS ? LONG_LADDER : LADDER;
+    const maxFps = ladder[0]![0];
+    const baseFps = Math.min(maxFps, Math.round(info.fps ?? maxFps)) || maxFps;
+    const cappedStep = ([fps, quality, detail]: readonly [number, number, number]) =>
+      [Math.min(fps, baseFps), quality, detail] as const;
     await timed('decodificar', () => ffmpeg(['-loglevel', 'error', ...seekArgs(start),
       ...(options.loopVideo ? ['-stream_loop', '-1'] : []), '-t', seconds.toFixed(3), '-i', source,
       '-map', '0:v:0', '-an', '-sn', '-dn', '-vf', framingFilter(fit, baseFps),
@@ -323,7 +346,8 @@ export async function createAnimatedSticker(input: Buffer, options: StickerOptio
       // Entre aspas simples as vírgulas fazem parte da expressão, não separam filtros.
       const select = `select='between(t,0,${win})+between(t,${mid.toFixed(2)},${(mid + win).toFixed(2)})+between(t,${end.toFixed(2)},${seconds.toFixed(2)})',setpts=N/${baseFps}/TB`;
       const fitsEstimate = async (i: number) => {
-        const size = await encodeWebp(base, join(dir, `amostra-${i}.webp`), stepFilter(fit, LADDER[i]!, w, h, select), LADDER[i]![1], 60_000);
+        const step = cappedStep(ladder[i]!);
+        const size = await encodeWebp(base, join(dir, `amostra-${i}.webp`), stepFilter(fit, step, w, h, select), step[1], 60_000);
         return size * seconds / (3 * win) <= limit * 0.85;
       };
       // Duas rodadas de duas amostras em paralelo (7 degraus):
@@ -342,12 +366,12 @@ export async function createAnimatedSticker(input: Buffer, options: StickerOptio
     // 3. Codificação final no degrau escolhido. Se a estimativa errou para cima (não coube), desce um degrau.
     //    Se errou para baixo (sobrou muito espaço), sobe até dois degraus: a figurinha fica mais fluida e nítida.
     const encodeStep = async (i: number) => {
-      const output = join(dir, `final-${i}.webp`), step = LADDER[i]!;
+      const output = join(dir, `final-${i}.webp`), step = cappedStep(ladder[i]!);
       const size = await timed(`codificar (degrau ${i + 1})`, () => encodeWebp(base, output, stepFilter(fit, step, w, h), step[1]));
       return { i, output, size };
     };
     let chosen: { i: number; output: string; size: number } | undefined;
-    for (let i = first; i < LADDER.length && !chosen; i++) {
+    for (let i = first; i < ladder.length && !chosen; i++) {
       const tried = await encodeStep(i);
       if (tried.size <= limit) chosen = tried;
     }
@@ -359,8 +383,8 @@ export async function createAnimatedSticker(input: Buffer, options: StickerOptio
       }
     }
     const sticker = chosen && withMetadata(await readFile(chosen.output), options.meta);
-    const fps = chosen ? Math.min(LADDER[chosen.i]![0], baseFps) : baseFps;
-    if (!sticker) throw sound
+    const fps = chosen ? Math.min(ladder[chosen.i]![0], baseFps) : baseFps;
+    if (!sticker) throw soundLength
       ? new ConversionError('Não consegui deixar a animação abaixo de 1 MB. Tente um trecho mais curto.', 'LIMITE-1MB')
       : new ConversionError('Não consegui deixar a animação abaixo de 500 KB. Tente um trecho mais curto.', 'LIMITE-500KB');
 

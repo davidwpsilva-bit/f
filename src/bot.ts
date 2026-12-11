@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, rm } from 'node:fs/promises';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import { createInterface, type Interface } from 'node:readline';
@@ -33,7 +33,7 @@ import { markConnected, setQr, startQrPage } from './qr-page.js';
 import { InboxError, isWebp, loadOrCreateToken, startLocalInbox, type InboxFile, type InboxResult, type InboxSticker } from './local-inbox.js';
 import { forgetWhatsAppVersion, whatsAppVersion } from './wa-version.js';
 import { newPollSecret, PollMenus, pollValues, type PollMenu, type PollOption } from './poll-menu.js';
-import { commandScope, GroupSettings, isGroupJid, parseGroupState, parseInviteCode, parseOwnerInSilenced, parseTarget, type GroupConfig } from './group-settings.js';
+import { commandScope, GroupSettings, isGroupJid, matchesGroupParticipant, parseGroupState, parseInviteCode, parseOwnerInSilenced, parseTarget, type GroupConfig } from './group-settings.js';
 import { installSoundStickerDecoder, sendSoundSticker, SoundMemory, stickerAudio, uploadStickerAudio } from './sound-sticker.js';
 import { parseBackground, stickerToImage, stickerToVideo } from './sticker-export.js';
 import { addStickerMetadata, inspectWebp, readStickerMetadata } from './webp.js';
@@ -55,6 +55,8 @@ const numberList = (value: string | undefined) => (value ?? '').split(/[,;\s]+/)
 /** Números (DDI+DDD+número, só dígitos) que podem usar o bot. Vazio = qualquer pessoa. */
 const ALLOWED_LIST = numberList(process.env.ALLOWED_NUMBERS);
 const ALLOWED = new Set(ALLOWED_LIST.flatMap(phoneVariants));
+/** Se preenchido (JIDs de grupo), só membros desses grupos (e o dono) podem usar o bot, inclusive no privado. */
+const ALLOWED_MEMBER_GROUPS = (process.env.ALLOWED_GROUP_MEMBERS_JID ?? '').split(/[,;\s]+/).map(s => s.trim()).filter(isGroupJid);
 /** Quem pode usar os comandos de dono (!atualizar, !erros), além do próprio número do bot. */
 const ADMIN_LIST = numberList(process.env.ADMIN_NUMBERS);
 const ADMIN = new Set(ADMIN_LIST.flatMap(phoneVariants));
@@ -246,12 +248,41 @@ async function who(message: WAMessage): Promise<string> {
   return isGroup(jid) ? `${paint.cyan(await groupName(jid!))} · ${person}` : person;
 }
 
-async function allowed(message: WAMessage): Promise<boolean> {
-  if (message.key.fromMe || !ALLOWED.size) return true;
+async function isMemberOfAllowedGroups(message: WAMessage): Promise<boolean> {
+  if (!ALLOWED_MEMBER_GROUPS.length) return true;
+  const key = message.key;
+  const senderJids: (string | null | undefined)[] = isGroup(key.remoteJid)
+    ? [key.participant, key.participantAlt]
+    : [key.remoteJid, key.remoteJidAlt];
   const phone = await senderPhone(message);
-  const ok = !!phone && (ALLOWED.has(phone) || ADMIN.has(phone));
-  if (!ok && DEBUG) log.debug(`recusado: remetente ${phone ? `…${phone.slice(-4)} (${phone.length} dígitos) não está em ALLOWED_NUMBERS` : 'sem número conhecido (só @lid, sem mapa para telefone)'}`);
-  return ok;
+  if (phone) {
+    const lid = await socket.signalRepository.lidMapping.getLIDForPN(`${phone}@s.whatsapp.net`).catch(() => null);
+    if (lid) senderJids.push(lid);
+  }
+  const senderPhones = phone ? [phone] : [];
+  for (const groupJid of ALLOWED_MEMBER_GROUPS) {
+    const meta = await groupMetadata(groupJid);
+    if (meta && matchesGroupParticipant(senderJids, senderPhones, meta.participants, phoneVariants)) return true;
+  }
+  return false;
+}
+
+async function allowed(message: WAMessage): Promise<boolean> {
+  if (message.key.fromMe) return true;
+  if (await isAdmin(message)) return true;
+  if (ALLOWED.size) {
+    const phone = await senderPhone(message);
+    if (!phone || !ALLOWED.has(phone)) {
+      if (DEBUG) log.debug(`recusado: remetente ${phone ? `…${phone.slice(-4)} (${phone.length} dígitos) não está em ALLOWED_NUMBERS` : 'sem número conhecido (só @lid, sem mapa para telefone)'}`);
+      return false;
+    }
+  }
+  if (ALLOWED_MEMBER_GROUPS.length) {
+    const ok = await isMemberOfAllowedGroups(message);
+    if (!ok && DEBUG) log.debug('recusado: remetente não é membro do grupo permitido (ALLOWED_GROUP_MEMBERS_JID)');
+    return ok;
+  }
+  return true;
 }
 
 /** Todo envio passa pelo Pacer: em rajadas, as mensagens saem no ritmo seguro, na ordem. */
@@ -1052,7 +1083,8 @@ function statusText(): string {
     row('Conexão', `${online ? 'online' : 'reconectando'} · aberto há ${formatAge(Math.round((Date.now() - stats.since) / 1000))}`),
     row('Feitas', `${stats.stickers} figurinha(s) · ${stats.failures} erro(s) desde que abriu`),
     row('Fila', `${queue.runningCount} fazendo · ${queue.waitingCount} esperando · até ${MAX_PARALLEL} ao mesmo tempo, ${MAX_PENDING} no total`),
-    row('Quem usa', `${ALLOWED.size ? `${ALLOWED_LIST.length} número(s) do ALLOWED_NUMBERS` : 'qualquer pessoa'}` +
+    row('Quem usa', `${ALLOWED_MEMBER_GROUPS.length ? `membros de ${ALLOWED_MEMBER_GROUPS.length} grupo(s) permitido(s) + dono` : ALLOWED.size ? `${ALLOWED_LIST.length} número(s) do ALLOWED_NUMBERS` : 'qualquer pessoa'}` +
+      `${ALLOWED_MEMBER_GROUPS.length && ALLOWED.size ? ` · filtrado por ${ALLOWED_LIST.length} número(s)` : ''}` +
       `${ADMIN.size ? ` · ${ADMIN_LIST.length} dono(s) no ADMIN_NUMBERS` : ''}`),
     row('Onde', groups.summary()),
     row('Entrada local', LOCAL_INBOX ? `ligada em http://127.0.0.1:${LOCAL_INBOX_PORT} (digite entrada)` : 'desligada (LOCAL_INBOX=true liga)'),
@@ -1201,7 +1233,7 @@ command === 'som' || command === 'figurinha' || command === 'video' || command =
  */
 async function silenceReason(message: WAMessage, command: Command, person: string): Promise<string | undefined> {
   const jid = message.key.remoteJid!;
-  const adminRescue = command === 'ativar' || command === 'painel';
+  const adminRescue = command === 'ativar';
   if (!isGroupJid(jid)) {
     if (!groups.privateChats) return 'conversas privadas desligadas';
     return floodGuard.pausedUntil(`p:${person}`) ? 'pessoa pausada (flood)' : undefined;
@@ -1448,9 +1480,9 @@ async function sendPanelPrivately(message: WAMessage, group: string, owner: bool
   }
   // O privado da pessoa: pelo número, se o WhatsApp mandou; senão pelo @lid. Do próprio número do bot: "conversar comigo mesmo".
   const privateChat = key.fromMe ? jidNormalizedUser(socket.user?.id ?? '') : jidNormalizedUser(key.participantAlt?.endsWith('@s.whatsapp.net') ? key.participantAlt : key.participant ?? '');
-  const sent = privateChat && await sendGroupPanel(privateChat, group, { who: owner ? 'dono' : 'adm' });
+  const sent = privateChat && await sendGroupPanel(privateChat, group, { who: 'dono' });
   if (sent) await reply(message, '📩 Mandei o painel do grupo no seu privado.');
-  else await sendGroupPanel(group, group, { who: 'adm', quoted: message });
+  else await sendGroupPanel(group, group, { who: 'dono', quoted: message });
 }
 
 /** Um voto numa enquete do bot: confere quem votou e faz o que a opção diz. */
@@ -1461,10 +1493,8 @@ async function handlePollVote(message: WAMessage): Promise<void> {
   if (result.status !== 'ok' && result.status !== 'expirada') return;
   const { menu } = result;
   const owner = await isAdmin(message);
-  const voter = [message.key.participant, message.key.participantAlt, message.key.remoteJid, message.key.remoteJidAlt]
-    .filter(id => !!id && !isGroupJid(id));
-  // Voto de quem não pode (ou de quem deixou de ser adm daquele grupo): ignora, calado.
-  if (!owner && !(menu.who === 'adm' && menu.target && await isGroupAdminIn(menu.target, voter))) return;
+  // Apenas quem cuida do bot pode votar nos painéis.
+  if (!owner) return;
   if (result.status === 'expirada') {
     const again = menu.kind === 'dono' || menu.kind === 'lista' ? (menu.kind === 'dono' ? '!dono' : '!grupos') : '!painel';
     await notice(message, `painel-velho|${menu.chat}`, `Esse painel é antigo. Mande *${again}* de novo para um novo.`);
@@ -1676,6 +1706,11 @@ async function leaveGroupNow(jid: string, actor: string): Promise<boolean> {
 async function handleGroupAdminCommand(command: GroupAdminCommand, text: string, message: WAMessage, actor: string): Promise<void> {
   const here = message.key.remoteJid!;
   const owner = await isAdmin(message);
+  if (command === 'painel' && !owner) {
+    log.info(`${actor} tentou !painel`, 'só quem cuida do bot pode');
+    await reply(message, 'Só quem cuida do bot pode usar o *!painel*.');
+    return;
+  }
   let jids: string[];
   let rest: string;
   let prefix = '';
@@ -2010,16 +2045,34 @@ async function connect(): Promise<void> {
     }
     if (connection === 'close' && !stopping && socket === current) {
       const status = (lastDisconnect?.error as { output?: { statusCode?: number } } | undefined)?.output?.statusCode;
+      if (status === DisconnectReason.loggedOut) {
+        online = false;
+        connectedOnce = false;
+        reconnectAttempt = 0;
+        tooOldInARow = 0;
+        detachPrompt();
+        terminalInput?.close();
+        terminalInput = undefined;
+        log.warn(`O celular desconectou o bot — apagando "${AUTH_DIR}" automaticamente e gerando novo QR...`);
+        clearTimeout(reconnectTimer);
+        void rm(AUTH_DIR, { recursive: true, force: true })
+          .catch(error => logError(`não consegui apagar "${AUTH_DIR}"`, error, technicalText(error)))
+          .finally(() => {
+            if (stopping) return;
+            reconnectTimer = setTimeout(() => {
+              connect().catch(error => logError('falha ao reconectar', error, technicalText(error)));
+            }, 1500);
+          });
+        return;
+      }
       // Problemas que reabrir não resolve: registra e sai com código 1 (o inicializador não reabre).
-      const fatal = status === DisconnectReason.loggedOut
-        ? { code: 'SESSAO-DESCONECTADA', text: `O celular desconectou o bot. Apague a pasta "${AUTH_DIR}" e rode de novo para gerar outro QR.` }
-        : status === DisconnectReason.connectionReplaced
-          ? { code: 'SESSAO-DUPLICADA', text: 'Outra cópia do bot abriu esta mesma sessão. Feche a outra antes de rodar esta.' }
-          : status === DisconnectReason.forbidden
-            ? { code: 'NUMERO-BLOQUEADO', text: 'O WhatsApp recusou a conexão (403). O número pode ter sido bloqueado.' }
-            : status === CLIENT_TOO_OLD && ++tooOldInARow >= 3
-              ? { code: 'WHATSAPP-VERSAO', text: 'O WhatsApp recusou a versão do bot (405) três vezes. Confira a internet e abra o bot de novo: ele procura atualização ao abrir.' }
-              : undefined;
+      const fatal = status === DisconnectReason.connectionReplaced
+        ? { code: 'SESSAO-DUPLICADA', text: 'Outra cópia do bot abriu esta mesma sessão. Feche a outra antes de rodar esta.' }
+        : status === DisconnectReason.forbidden
+          ? { code: 'NUMERO-BLOQUEADO', text: 'O WhatsApp recusou a conexão (403). O número pode ter sido bloqueado.' }
+          : status === CLIENT_TOO_OLD && ++tooOldInARow >= 3
+            ? { code: 'WHATSAPP-VERSAO', text: 'O WhatsApp recusou a versão do bot (405) três vezes. Confira a internet e abra o bot de novo: ele procura atualização ao abrir.' }
+            : undefined;
       if (fatal) {
         const entry = errorLog.record(lastDisconnect?.error ?? new Error(fatal.text), 'conexão', { status }, { code: fatal.code });
         detachPrompt();

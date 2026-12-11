@@ -99,23 +99,25 @@ test('avisa quando um número do ALLOWED_NUMBERS foi tratado como brasileiro sem
   assert.match(avisos[1]!, /4155550100.*\+55 41 55550100/);
 });
 
-test('duração do pedido: vídeo enviado sai inteiro (até 30 s), link sai com 10 s, !fig até 10 s', async () => {
+test('duração do pedido: vídeo enviado sai inteiro (até MAX_SOUND_SECONDS), link sai com 10 s, !fig até 10 s', async () => {
   const { clipLength } = await import('../src/commands.js');
-  assert.equal(clipLength('som', true), 30, 'vídeo enviado com !som');
+  const { MAX_SOUND_SECONDS } = await import('../src/convert.js');
+  assert.equal(clipLength('som', true), MAX_SOUND_SECONDS, 'vídeo enviado com !som');
   assert.equal(clipLength('som', false), 10, '!som <link>');
   assert.equal(clipLength('som', false, 23), 23, '!som 0:42-1:05 <link>');
   assert.equal(clipLength('som', true, 5), 5, 'trecho curto pedido num vídeo enviado');
-  assert.equal(clipLength('som', true, 90), 30, 'pedido acima do máximo');
+  assert.equal(clipLength('som', true, 90), MAX_SOUND_SECONDS, 'pedido acima do máximo');
   assert.equal(clipLength('figurinha', true), 10);
   assert.equal(clipLength('figurinha', false, 25), 10);
 });
 
-test('duração de !vid+som e !img+som: padrão diferente, trecho explícito até 30 s', async () => {
+test('duração de !vid+som e !img+som: padrão diferente, trecho explícito até MAX_SOUND_SECONDS', async () => {
   const { linkedAudioClipLength } = await import('../src/commands.js');
+  const { MAX_SOUND_SECONDS } = await import('../src/convert.js');
   assert.equal(linkedAudioClipLength('vidSom'), 10);
   assert.equal(linkedAudioClipLength('vidSom', 23), 23);
-  assert.equal(linkedAudioClipLength('vidSom', 90), 30);
-  assert.equal(linkedAudioClipLength('imgSom'), 30);
+  assert.equal(linkedAudioClipLength('vidSom', 90), MAX_SOUND_SECONDS);
+  assert.equal(linkedAudioClipLength('imgSom'), MAX_SOUND_SECONDS);
   assert.equal(linkedAudioClipLength('imgSom', 12), 12);
 });
 

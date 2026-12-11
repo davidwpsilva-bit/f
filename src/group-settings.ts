@@ -85,6 +85,48 @@ export function parseOwnerInSilenced(value: string | undefined): boolean | undef
   return undefined;
 }
 
+export type ParticipantIdentity = {
+  id?: string | null;
+  lid?: string | null;
+  phoneNumber?: string | null;
+};
+
+/**
+ * Confere se algum JID/LID ou variante de telefone do remetente bate com um participante do grupo.
+ * Aceita JIDs com sufixo de dispositivo ("12345:2@lid" -> "12345@lid") e variações de telefone (ex.: 9º dígito BR).
+ */
+export function matchesGroupParticipant(
+  senderJids: (string | null | undefined)[],
+  senderPhones: string[],
+  participants: readonly ParticipantIdentity[],
+  expandPhone: (raw: string) => string[],
+): boolean {
+  const normJid = (raw: string | null | undefined) => raw?.trim().replace(/:\d+@/, '@').toLowerCase() || '';
+  const jidSet = new Set(senderJids.map(normJid).filter(Boolean));
+  const phoneSet = new Set(senderPhones.flatMap(expandPhone));
+  for (const jid of jidSet) {
+    if (jid.endsWith('@s.whatsapp.net')) {
+      for (const v of expandPhone(jid.split('@')[0] ?? '')) phoneSet.add(v);
+    }
+  }
+  if (!jidSet.size && !phoneSet.size) return false;
+
+  for (const p of participants) {
+    for (const candidate of [p.id, p.lid, p.phoneNumber]) {
+      const normalized = normJid(candidate);
+      if (!normalized) continue;
+      if (jidSet.has(normalized)) return true;
+      if (normalized.endsWith('@s.whatsapp.net') || /^\d{10,15}$/.test(normalized)) {
+        const digits = normalized.split('@')[0] ?? '';
+        for (const v of expandPhone(digits)) {
+          if (phoneSet.has(v)) return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 export class GroupSettings {
   /** Estado dos grupos em que o bot entrar daqui para frente. */
   newGroups: GroupState;
